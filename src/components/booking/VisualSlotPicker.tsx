@@ -227,7 +227,7 @@ export const VisualSlotPicker: React.FC<VisualSlotPickerProps> = ({
     const defaultMeetLink = 'https://eloingles.com.br/classroom';
 
     // 1. INSTANT ZERO-LATENCY OPTIMISTIC UI FLIP
-    setSlotLoadingMap(prev => ({ ...prev, [slotKey]: 'success' }));
+    setSlotLoadingMap(prev => ({ ...prev, [slotKey]: 'booking' }));
     setOptimisticBookedKeys(prev => Array.from(new Set([...prev, slotKey])));
 
     const newBookingObj: Booking = {
@@ -259,16 +259,9 @@ export const VisualSlotPicker: React.FC<VisualSlotPickerProps> = ({
       }
     } catch (e) {}
 
-    // 2. INSTANT CONFIRMATION POPUP MODAL
-    setSuccessBooking({
-      date,
-      time,
-      tutorName: activeTutor.name || 'Professor Matt',
-      meetLink: defaultMeetLink
-    });
-    showToast('Aula agendada e confirmada com sucesso! 🗓️', 'success');
-
-    // 3. ASYNC PERSISTENCE IN BACKGROUND
+    // 2. PERSIST FIRST: success is only shown after bookSlot resolves.
+    // (Prior flow showed the success modal before persistence, so a Firestore
+    // failure briefly told the student a failed booking was confirmed.)
     try {
       const classroomSettings = await getClassroomSettings().catch(() => ({ meetingUrl: defaultMeetLink }));
       const meetLink = classroomSettings.meetingUrl || defaultMeetLink;
@@ -288,7 +281,18 @@ export const VisualSlotPicker: React.FC<VisualSlotPickerProps> = ({
         'confirmed'
       );
 
-      // Dispatch booking confirmation email via Resend in background
+      // Persistence succeeded: now it is honest to show success.
+      setSlotLoadingMap(prev => ({ ...prev, [slotKey]: 'success' }));
+      setSuccessBooking({
+        date,
+        time,
+        tutorName: activeTutor.name || 'Professor Matt',
+        meetLink
+      });
+      showToast('Aula agendada e confirmada com sucesso! 🗓️', 'success');
+
+      // Confirmation email stays non-blocking per ARCHITECTURAL_NOTES.md
+      // invariant A, but failures are surfaced, never silent.
       fetch('/api/email/booking-confirmation', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -302,7 +306,16 @@ export const VisualSlotPicker: React.FC<VisualSlotPickerProps> = ({
           tutorName: activeTutor.name || 'Professor Matt',
           tutorEmail: activeTutor.email || 'mramsay0@gmail.com'
         })
-      }).catch(e => console.warn('Email dispatch warning:', e));
+      }).then(async (res) => {
+        if (!res.ok) {
+          const detail = await res.text().catch(() => '');
+          console.error('Booking confirmation email failed:', res.status, detail);
+          showToast('Aula salva! Mas o email de confirmação falhou. Verifique sua agenda no app.', 'error');
+        }
+      }).catch(e => {
+        console.error('Booking confirmation email dispatch failed:', e);
+        showToast('Aula salva! Mas o email de confirmação falhou. Verifique sua agenda no app.', 'error');
+      });
     } catch (err: any) {
       console.warn('Booking persistence failed, rolling back optimistic state:', err);
       // ROLLBACK: revert optimistic state so user sees the slot is still available
